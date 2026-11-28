@@ -152,6 +152,50 @@ def _row_to_centroid(row: sqlite3.Row) -> TermCentroid:
 # ---------------------------------------------------------------------------
 
 
+def _upsert_document_row(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    text: str,
+    title: str | None,
+    slice_key: str | None,
+    meta_json: str | None,
+) -> None:
+    previous = conn.execute(
+        "SELECT text, slice_key FROM documents WHERE id = ?", (doc_id,)
+    ).fetchone()
+    conn.execute(
+        "INSERT INTO documents (id, text, title, slice_key, meta_json) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET "
+        "text = excluded.text, title = excluded.title, "
+        "slice_key = excluded.slice_key, meta_json = excluded.meta_json "
+        "WHERE documents.text IS NOT excluded.text "
+        "OR documents.title IS NOT excluded.title "
+        "OR documents.slice_key IS NOT excluded.slice_key "
+        "OR documents.meta_json IS NOT excluded.meta_json",
+        (doc_id, text, title, slice_key, meta_json),
+    )
+    if previous is None or previous["text"] != text:
+        conn.execute("DELETE FROM embeddings WHERE doc_id = ?", (doc_id,))
+    if previous is None or previous["text"] != text or previous["slice_key"] != slice_key:
+        conn.execute("DELETE FROM term_centroids")
+
+
+@contextmanager
+def _write_transaction(conn: sqlite3.Connection) -> Generator[None, None, None]:
+    owned = not conn.in_transaction
+    if owned:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        if owned:
+            conn.commit()
+    except BaseException:
+        if owned:
+            conn.rollback()
+        raise
+
+
 class Database:
     """Thread-safe SQLite database with WAL mode.
 
@@ -309,7 +353,7 @@ class Database:
         conn: sqlite3.Connection | None = None,
         document: Document | None = None,
     ) -> str:
-        """Insert or replace a single document row.
+        """Insert or update a single document row.
 
         Supports two calling conventions for backwards compatibility:
 
@@ -340,23 +384,16 @@ class Database:
         meta_json = json.dumps(meta) if meta is not None else None
 
         def _exec(c: sqlite3.Connection) -> None:
-            c.execute(
-                "INSERT OR REPLACE INTO documents (id, text, title, slice_key, meta_json) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (doc_id, text, title, slice_key, meta_json),
-            )
+            with _write_transaction(c):
+                _upsert_document_row(c, doc_id, text, title, slice_key, meta_json)
 
         if conn is not None:
             with self._lock:
                 _exec(conn)
-                # commit only if not inside an explicit session transaction
-                if not conn.in_transaction:
-                    conn.commit()
         else:
             with self._lock:
                 with self.connect() as c:
                     _exec(c)
-                    c.commit()
         logger.debug("Upserted document id=%s slice=%s", doc_id, slice_key)
         return doc_id
 
@@ -400,23 +437,15 @@ class Database:
                         meta_json = meta
                     else:
                         meta_json = None
-                c.execute(
-                    "INSERT OR REPLACE INTO documents (id, text, title, slice_key, meta_json) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (doc_id, text, title, slice_key, meta_json),
-                )
+                _upsert_document_row(c, doc_id, text, title, slice_key, meta_json)
                 ids.append(doc_id)
 
         if conn is not None:
-            with self._lock:
+            with self._lock, _write_transaction(conn):
                 _exec_batch(conn)
-                if not conn.in_transaction:
-                    conn.commit()
         else:
-            with self._lock:
-                with self.connect() as c:
-                    _exec_batch(c)
-                    c.commit()
+            with self._lock, self.connect() as c, _write_transaction(c):
+                _exec_batch(c)
         return ids
 
     def count_documents(
@@ -546,10 +575,11 @@ class Database:
     ) -> bool:
         """Delete a document (cascades to embeddings). Returns True if deleted."""
         def _exec(c: sqlite3.Connection) -> bool:
-            cur = c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-            if not c.in_transaction:
-                c.commit()
-            return cur.rowcount > 0
+            with _write_transaction(c):
+                cur = c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+                if cur.rowcount:
+                    c.execute("DELETE FROM term_centroids")
+                return cur.rowcount > 0
 
         if conn is not None:
             with self._lock:
@@ -612,12 +642,12 @@ class Database:
         dim: int = int(vec.shape[0])
 
         def _exec(c: sqlite3.Connection) -> None:
-            c.execute(
-                "INSERT OR REPLACE INTO embeddings (doc_id, vector, dim, model) VALUES (?, ?, ?, ?)",
-                (doc_id, blob, dim, model),
-            )
-            if not c.in_transaction:
-                c.commit()
+            with _write_transaction(c):
+                c.execute(
+                    "INSERT OR REPLACE INTO embeddings (doc_id, vector, dim, model) VALUES (?, ?, ?, ?)",
+                    (doc_id, blob, dim, model),
+                )
+                c.execute("DELETE FROM term_centroids")
 
         if conn is not None:
             with self._lock:
@@ -704,10 +734,11 @@ class Database:
     ) -> bool:
         """Delete an embedding. Returns True if deleted."""
         def _exec(c: sqlite3.Connection) -> bool:
-            cur = c.execute("DELETE FROM embeddings WHERE doc_id = ?", (doc_id,))
-            if not c.in_transaction:
-                c.commit()
-            return cur.rowcount > 0
+            with _write_transaction(c):
+                cur = c.execute("DELETE FROM embeddings WHERE doc_id = ?", (doc_id,))
+                if cur.rowcount:
+                    c.execute("DELETE FROM term_centroids")
+                return cur.rowcount > 0
 
         if conn is not None:
             with self._lock:
@@ -881,6 +912,21 @@ class Database:
             if not c.in_transaction:
                 c.commit()
             return cur.rowcount > 0
+
+        if conn is not None:
+            with self._lock:
+                return _exec(conn)
+        with self._lock:
+            with self.connect() as c:
+                return _exec(c)
+
+    def clear_centroids(self, *, conn: sqlite3.Connection | None = None) -> int:
+        """Delete all cached term centroids."""
+        def _exec(c: sqlite3.Connection) -> int:
+            cur = c.execute("DELETE FROM term_centroids")
+            if not c.in_transaction:
+                c.commit()
+            return cur.rowcount
 
         if conn is not None:
             with self._lock:
