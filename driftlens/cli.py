@@ -203,7 +203,12 @@ def process_embeddings(
 
     # Store
     with db.session() as conn:
-        db.clear_centroids(conn=conn)
+        for doc in docs:
+            current = db.get_document(doc.id, conn=conn)
+            if current is None or current.text != doc.text:
+                raise click.ClickException(
+                    "Documents changed during encoding; rerun process-embeddings."
+                )
         for doc, vec in zip(docs, vectors):
             emb = Embedding(doc_id=doc.id, vector=np.asarray(vec, dtype=np.float32), dim=int(vec.size), model=model_name)
             db.upsert_embedding(embedding=emb, conn=conn)
@@ -299,36 +304,33 @@ def _build_term_centroids(db: Any) -> None:
     with db.session() as conn:
         docs = db.list_documents(conn=conn)
         # Build map doc_id -> embedding vector
-        embeddings = {e.doc_id: e.vector for e in db.list_embeddings(conn=conn)}
+        embs = db.list_embeddings(conn=conn)
+        embeddings = {e.doc_id: e.vector for e in embs}
 
-    if not embeddings:
-        return
+        if not embeddings:
+            return
 
-    # Map (term, slice) -> list of vectors
-    buckets: dict[tuple[str, str], list[np.ndarray]] = defaultdict(list)
-    # Need doc slice info; build id->slice
-    doc_slice: dict[str, str] = {}
-    doc_text: dict[str, str] = {}
-    for d in docs:
-        doc_slice[d.id] = d.slice_key or "__none__"
-        doc_text[d.id] = d.text
+        # Map (term, slice) -> list of vectors
+        buckets: dict[tuple[str, str], list[np.ndarray]] = defaultdict(list)
+        doc_slice: dict[str, str] = {}
+        doc_text: dict[str, str] = {}
+        for d in docs:
+            doc_slice[d.id] = d.slice_key or "__none__"
+            doc_text[d.id] = d.text
 
-    for doc_id, vec in embeddings.items():
-        text = doc_text.get(doc_id, "")
-        terms = set(extract_terms(text))
-        sk = doc_slice.get(doc_id, "__none__")
-        for t in terms:
-            buckets[(t, sk)].append(vec)
+        for doc_id, vec in embeddings.items():
+            text = doc_text.get(doc_id, "")
+            terms = set(extract_terms(text))
+            sk = doc_slice.get(doc_id, "__none__")
+            for t in terms:
+                buckets[(t, sk)].append(vec)
 
-    # Persist centroids
-    with db.session() as conn:
         # Need model name from any embedding (or default)
         from driftlens.config import Settings
 
         settings = Settings()  # type: ignore[call-arg]
         model = settings.embedding_model
         # Try to get actual model from first embedding row
-        embs = db.list_embeddings(conn=conn)
         if embs:
             model = embs[0].model
         for (term, slice_key), vecs in buckets.items():
