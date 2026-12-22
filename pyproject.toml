@@ -43,8 +43,8 @@ dev = [
 driftlens = "driftlens.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/driftlens/driftlens"
-Repository = "https://github.com/driftlens/driftlens"
+Homepage = "https://github.com/williamshere/DriftLens"
+Repository = "https://github.com/williamshere/DriftLens"
 
 [tool.hatch.build.targets.wheel]
 packages = ["driftlens"]
