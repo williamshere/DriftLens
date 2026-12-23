@@ -1,0 +1,250 @@
+name: Scheduled Bug Check & Code Review
+
+on:
+  schedule:
+    # Twice daily: 9:00 AM and 9:00 PM PST (17:00 and 05:00 UTC; 10 AM / 10 PM PDT in summer)
+    - cron: "0 5,17 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled-bug-check
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  bug-check:
+    name: Tests, Audit & Code Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies and review tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" bandit pip-audit
+
+      - name: Run checks, audits, and static review
+        id: checks
+        shell: bash
+        run: |
+          set +e
+          REPORT="bug-check-report.md"
+          FAILED=0
+          FINDINGS=0
+          {
+            echo "# Automated Bug Check & Code Review"
+            echo ""
+            echo "- **Repository:** \`${{ github.repository }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Run:** [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+            echo "- **Timestamp (UTC):** $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo ""
+            echo "| Check | Status |"
+            echo "| --- | --- |"
+          } > "$REPORT"
+
+          DETAILS=$(mktemp)
+
+          run_check() {
+            local label="$1"
+            local blocking="$2"
+            shift 2
+            local out
+            out=$(mktemp)
+            "$@" > "$out" 2>&1
+            local rc=$?
+            if [ $rc -eq 0 ]; then
+              echo "| $label | ✅ Passed |" >> "$REPORT"
+            else
+              if [ "$blocking" = "true" ]; then
+                echo "| $label | ❌ Failed (exit $rc) |" >> "$REPORT"
+                FAILED=1
+                FINDINGS=1
+              else
+                echo "| $label | ⚠️ Findings (exit $rc) |" >> "$REPORT"
+                FINDINGS=1
+              fi
+              {
+                echo ""
+                echo "### $label"
+                echo '```text'
+                tail -n 120 "$out"
+                echo '```'
+              } >> "$DETAILS"
+            fi
+            rm -f "$out"
+          }
+
+          run_check "Unit tests (\`pytest\`)" true pytest
+          run_check "Lint & bug review (\`ruff check .\`)" false ruff check .
+          run_check "Type check (\`mypy driftlens\`)" false mypy driftlens
+          run_check "Security review (\`bandit\`)" false bandit -r driftlens -ll
+          run_check "Dependency audit (\`pip-audit\`)" false pip-audit
+
+          cat "$DETAILS" >> "$REPORT"
+          rm -f "$DETAILS"
+
+          echo "failed=$FAILED" >> "$GITHUB_OUTPUT"
+          echo "findings=$FINDINGS" >> "$GITHUB_OUTPUT"
+
+      - name: Optional AI diff review (Gemini)
+        if: always()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.error, urllib.request
+
+          report_path = "bug-check-report.md"
+          api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+          model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+
+          def append(text):
+              with open(report_path, "a", encoding="utf-8") as f:
+                  f.write("\n" + text + "\n")
+
+          if not api_key:
+              append("\n### AI Diff Review (Optional)\nSkipped because no `GEMINI_API_KEY` repository secret is configured. Add `GEMINI_API_KEY` under *Settings → Secrets and variables → Actions* to enable automated Gemini diff reviews.")
+              raise SystemExit(0)
+
+          diff = subprocess.run(
+              ["git", "log", "--since=24 hours ago", "-p", "-n", "10"],
+              capture_output=True, text=True, errors="replace"
+          ).stdout.strip()
+          if not diff:
+              diff = subprocess.run(
+                  ["git", "diff", "HEAD~1..HEAD"],
+                  capture_output=True, text=True, errors="replace"
+              ).stdout.strip()
+
+          if not diff:
+              append("\n### AI Diff Review (Gemini)\nNo recent changes found to review.")
+              raise SystemExit(0)
+
+          diff = diff[:30000]
+          prompt = (
+              "Review this git diff for concrete bugs, regressions, security issues, and logic errors. "
+              "Ignore pure style nits. List actionable findings with file/line hints and severity, or say 'No bugs found'.\n\n"
+              f"```diff\n{diff}\n```"
+          )
+          payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+          req = urllib.request.Request(
+              f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+              data=payload,
+              headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+              text = data["candidates"][0]["content"]["parts"][0]["text"]
+              append(f"\n### AI Diff Review (Gemini `{model}`)\n{text}")
+          except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError) as exc:
+              append(f"\n### AI Diff Review (Gemini)\nAI review could not complete: `{exc}`")
+          PY
+
+      - name: Publish job summary
+        if: always()
+        run: cat bug-check-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open, update, or close bug-check issue
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const label = "automated-bug-check";
+            const title = "Automated bug check report";
+            const hasFindings = "${{ steps.checks.outputs.findings }}" === "1";
+
+            let body = fs.existsSync("bug-check-report.md")
+              ? fs.readFileSync("bug-check-report.md", "utf8")
+              : "Automated bug check did not produce a report.";
+            if (body.length > 60000) {
+              body = body.slice(0, 60000) + "\n\n...(truncated)...";
+            }
+
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: label,
+                color: "d93f0b",
+                description: "Automated twice-daily bug check findings",
+              });
+            } catch (err) {
+              if (err.status !== 422) core.warning(`Label creation skipped: ${err.message}`);
+            }
+
+            const existing = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: "open",
+              labels: label,
+              per_page: 10,
+            });
+            const issue = existing.data.find((i) => !i.pull_request);
+
+            if (hasFindings) {
+              if (issue) {
+                await github.rest.issues.update({ owner, repo, issue_number: issue.number, body });
+                core.info(`Updated existing issue #${issue.number}`);
+              } else {
+                const created = await github.rest.issues.create({ owner, repo, title, body, labels: [label] });
+                core.info(`Created issue #${created.data.number}`);
+              }
+            } else if (issue) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `✅ Automated bug check passed cleanly in run [#${context.runId}](${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}). Closing this issue.`,
+              });
+              await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: "closed" });
+              core.info(`Closed resolved issue #${issue.number}`);
+            }
+
+      - name: Fail job if blocking checks failed
+        if: always() && steps.checks.outputs.failed == '1'
+        run: |
+          echo "One or more blocking checks failed. See the job summary or automated-bug-check issue for details."
+          exit 1
+
+  codeql:
+    name: CodeQL Security Scan
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
