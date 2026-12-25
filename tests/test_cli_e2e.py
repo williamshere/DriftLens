@@ -2,7 +2,6 @@
 
 Covers the bug where cli.py passed positional conn as doc argument.
 """
-import tempfile
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -23,7 +22,10 @@ def test_cli_ingest_process_drift_roundtrip():
             encoding="utf-8",
         )
         db_path = "e2e.db"
-        r1 = runner.invoke(app, ["--db-path", db_path, "ingest", "--file", "corpus.csv", "--slice-by", "timestamp"])
+        r1 = runner.invoke(
+            app,
+            ["--db-path", db_path, "ingest", "--file", "corpus.csv", "--slice-by", "timestamp"],
+        )
         assert r1.exit_code == 0, r1.output
         assert Database(db_path).count_documents() == 3
 
@@ -35,5 +37,8 @@ def test_cli_ingest_process_drift_roundtrip():
         assert r3.exit_code == 0, r3.output
         assert "drift_magnitude" in r3.output
 
-        r4 = runner.invoke(app, ["--db-path", db_path, "compute-drift", "--metric", "euclidean", "--top-k", "1"])
+        r4 = runner.invoke(
+            app,
+            ["--db-path", db_path, "compute-drift", "--metric", "euclidean", "--top-k", "1"],
+        )
         assert r4.exit_code == 0, r4.output

@@ -16,7 +16,8 @@ from __future__ import annotations
 import itertools
 import re
 from collections import Counter, defaultdict
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 import networkx as nx
 import numpy as np
@@ -175,7 +176,13 @@ def build_cooccurrence_graph(
     if min_term_freq > 1:
         allowed_terms = {t for t, c in term_freq.items() if c >= min_term_freq}
         term_freq = Counter({t: c for t, c in term_freq.items() if t in allowed_terms})
-        edge_weights = Counter({e: w for e, w in edge_weights.items() if e[0] in allowed_terms and e[1] in allowed_terms})
+        edge_weights = Counter(
+            {
+                e: w
+                for e, w in edge_weights.items()
+                if e[0] in allowed_terms and e[1] in allowed_terms
+            }
+        )
 
     # Filter by min_edge_weight
     if min_edge_weight > 1:
@@ -250,7 +257,7 @@ def compute_centralities(G: nx.Graph) -> dict[str, dict[str, float]]:
     has_weights = any("weight" in d for _, _, d in G.edges(data=True))
     if has_weights and G.number_of_edges() > 0:
         # Create length attribute
-        for u, v, d in G.edges(data=True):
+        for _u, _v, d in G.edges(data=True):
             w = float(d.get("weight", 1))
             d["_length"] = 1.0 / w if w != 0 else 1.0
         betweenness = nx.betweenness_centrality(G, weight="_length", normalized=True)
@@ -306,7 +313,7 @@ def detect_communities(G: nx.Graph) -> dict[str, Any]:
         for n in G.nodes:
             if "community" not in G.nodes[n]:
                 G.nodes[n]["community"] = int(len(communities))
-        communities_list = [sorted(list(c)) for c in communities]
+        communities_list = [sorted(c) for c in communities]
         # Include any unassigned isolates as extra communities
         assigned = {n for c in communities for n in c}
         isolates = [n for n in G.nodes if n not in assigned]
@@ -348,13 +355,19 @@ def export_for_d3(
     Returns:
         Dict with ``nodes`` and ``edges`` lists (JSON-serialisable).
     """
-    if include_centralities and G.number_of_nodes() > 0:
+    if (
+        include_centralities
+        and G.number_of_nodes() > 0
+        and not any("degree_centrality" in G.nodes[n] for n in G.nodes)
+    ):
         # Only compute when missing
-        if not any("degree_centrality" in G.nodes[n] for n in G.nodes):
-            compute_centralities(G)
-    if include_communities and G.number_of_nodes() > 0:
-        if not any("community" in G.nodes[n] for n in G.nodes):
-            detect_communities(G)
+        compute_centralities(G)
+    if (
+        include_communities
+        and G.number_of_nodes() > 0
+        and not any("community" in G.nodes[n] for n in G.nodes)
+    ):
+        detect_communities(G)
 
     nodes: list[dict[str, Any]] = []
     for nid, attrs in G.nodes(data=True):
@@ -400,7 +413,9 @@ def graph_metrics_summary(G: nx.Graph) -> dict[str, Any]:
     density = float(nx.density(G)) if n > 1 else 0.0
     # Top nodes by degree centrality
     top_degree = sorted(centralities["degree"].items(), key=lambda kv: kv[1], reverse=True)[:5]
-    top_betweenness = sorted(centralities["betweenness"].items(), key=lambda kv: kv[1], reverse=True)[:5]
+    top_betweenness = sorted(
+        centralities["betweenness"].items(), key=lambda kv: kv[1], reverse=True
+    )[:5]
     return {
         "num_nodes": int(n),
         "num_edges": int(m),

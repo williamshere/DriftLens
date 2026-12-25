@@ -51,7 +51,10 @@ def _load_documents_from_file(path: Path) -> list[dict[str, Any]]:
         if isinstance(data, dict) and "documents" in data:
             data = data["documents"]
         if not isinstance(data, list):
-            raise click.ClickException("JSON file must contain a list of documents or {\"documents\": [...]}")
+            raise click.ClickException(
+                "JSON file must contain a list of documents or "
+                '{"documents": [...]}'
+            )
         return data  # type: ignore[return-value]
     if suffix == ".csv":
         with path.open(newline="", encoding="utf-8") as f:
@@ -108,9 +111,26 @@ def app(ctx: click.Context, db_path: str | None, verbose: bool) -> None:
 
 
 @app.command()
-@click.option("--file", "file_path", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path), help="JSON or CSV file to ingest.")
-@click.option("--slice-by", default=None, help="Document field to use as slice key (e.g. 'date', 'category'). Use 'none' for no slicing.")
-@click.option("--id-field", default="id", help="Field containing document ID (auto-generated if missing).")
+@click.option(
+    "--file",
+    "file_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSON or CSV file to ingest.",
+)
+@click.option(
+    "--slice-by",
+    default=None,
+    help=(
+        "Document field to use as slice key (e.g. 'date', 'category'). "
+        "Use 'none' for no slicing."
+    ),
+)
+@click.option(
+    "--id-field",
+    default="id",
+    help="Field containing document ID (auto-generated if missing).",
+)
 @click.option("--text-field", default="text", help="Field containing document text.")
 @click.pass_context
 def ingest(
@@ -139,12 +159,25 @@ def ingest(
             title = raw.get("title")
             slice_key = _slice_key_for_doc(raw, slice_by)
             # Preserve extra fields as meta
-            meta = {k: v for k, v in raw.items() if k not in (id_field, text_field, "text", "content", "title", slice_by or "")}
-            doc = Document(id=doc_id, text=str(text), title=str(title) if title else None, slice_key=slice_key, meta=meta or None)
+            meta = {
+                k: v
+                for k, v in raw.items()
+                if k not in (id_field, text_field, "text", "content", "title", slice_by or "")
+            }
+            doc = Document(
+                id=doc_id,
+                text=str(text),
+                title=str(title) if title else None,
+                slice_key=slice_key,
+                meta=meta or None,
+            )
             db.insert_document(document=doc, conn=conn)
             count += 1
 
-    click.echo(f"Ingested {count} documents from {file_path} into {settings.db_path} (slice_by={slice_by!r})")
+    click.echo(
+        f"Ingested {count} documents from {file_path} into {settings.db_path} "
+        f"(slice_by={slice_by!r})"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +188,12 @@ def ingest(
 @app.command("process-embeddings")
 @click.option("--model", default=None, help="Sentence-transformers model (overrides config).")
 @click.option("--batch-size", default=None, type=int, help="Encoding batch size.")
-@click.option("--limit", default=None, type=int, help="Only process first N documents (for testing).")
+@click.option(
+    "--limit",
+    default=None,
+    type=int,
+    help="Only process first N documents (for testing).",
+)
 @click.pass_context
 def process_embeddings(
     ctx: click.Context,
@@ -187,7 +225,9 @@ def process_embeddings(
 
         st_model = SentenceTransformer(model_name, device=settings.resolved_device())
         texts = [d.text for d in docs]
-        vectors = st_model.encode(texts, batch_size=bs, show_progress_bar=True, convert_to_numpy=True)
+        vectors = st_model.encode(
+            texts, batch_size=bs, show_progress_bar=True, convert_to_numpy=True
+        )
         vectors = np.asarray(vectors, dtype=np.float32)
     except ImportError:
         logger.warning("sentence-transformers not installed; using random mock embeddings for demo")
@@ -209,8 +249,13 @@ def process_embeddings(
                 raise click.ClickException(
                     "Documents changed during encoding; rerun process-embeddings."
                 )
-        for doc, vec in zip(docs, vectors):
-            emb = Embedding(doc_id=doc.id, vector=np.asarray(vec, dtype=np.float32), dim=int(vec.size), model=model_name)
+        for doc, vec in zip(docs, vectors, strict=False):
+            emb = Embedding(
+                doc_id=doc.id,
+                vector=np.asarray(vec, dtype=np.float32),
+                dim=int(vec.size),
+                model=model_name,
+            )
             db.upsert_embedding(embedding=emb, conn=conn)
 
     click.echo(f"Stored {len(docs)} embeddings (dim={vectors.shape[1]}, model={model_name})")
@@ -222,8 +267,20 @@ def process_embeddings(
 
 
 @app.command("compute-drift")
-@click.option("--terms", default=None, help="Comma-separated terms to compute drift for (default: all terms with centroids).")
-@click.option("--metric", default="cosine", type=click.Choice(["cosine", "euclidean"]), help="Distance metric.")
+@click.option(
+    "--terms",
+    default=None,
+    help=(
+        "Comma-separated terms to compute drift for "
+        "(default: all terms with centroids)."
+    ),
+)
+@click.option(
+    "--metric",
+    default="cosine",
+    type=click.Choice(["cosine", "euclidean"]),
+    help="Distance metric.",
+)
 @click.option("--top-k", default=None, type=int, help="Only report top K terms by drift magnitude.")
 @click.pass_context
 def compute_drift(
@@ -234,7 +291,7 @@ def compute_drift(
 ) -> None:
     """Compute and display drift scores per term across slices."""
     from driftlens.analytics.drift import compute_drift_series, drift_magnitude
-    from driftlens.db.session import Database, TermCentroid
+    from driftlens.db.session import Database
 
     settings: Settings = ctx.obj["settings"]
     db = Database(settings.db_path)
@@ -273,7 +330,9 @@ def compute_drift(
     for term, cent_map in grouped.items():
         series = compute_drift_series(cent_map, metric=metric)
         mag = drift_magnitude(series)
-        results.append({"term": term, "magnitude": mag, "series": series, "num_slices": len(cent_map)})
+        results.append(
+            {"term": term, "magnitude": mag, "series": series, "num_slices": len(cent_map)}
+        )
 
     results.sort(key=lambda r: r["magnitude"], reverse=True)  # type: ignore[return-value]
     if top_k is not None:
@@ -281,9 +340,15 @@ def compute_drift(
 
     # Pretty output
     for r in results:
-        click.echo(f"\nTerm: {r['term']}  |  slices={r['num_slices']}  |  drift_magnitude={r['magnitude']:.4f}")
+        click.echo(
+            f"\nTerm: {r['term']}  |  slices={r['num_slices']}  |  "
+            f"drift_magnitude={r['magnitude']:.4f}"
+        )
         for step in r["series"]:  # type: ignore[attr-defined]
-            click.echo(f"  {step['from_slice']} -> {step['to_slice']}: drift={step['drift']:.4f}  sim={step['similarity']:.4f}")
+            click.echo(
+                f"  {step['from_slice']} -> {step['to_slice']}: "
+                f"drift={step['drift']:.4f}  sim={step['similarity']:.4f}"
+            )
 
     if not results:
         click.echo("No drift results.")
@@ -335,7 +400,14 @@ def _build_term_centroids(db: Any) -> None:
             model = embs[0].model
         for (term, slice_key), vecs in buckets.items():
             cent = centroid(vecs)
-            tc = TermCentroid(term=term, slice_key=slice_key, vector=cent, dim=int(cent.size), doc_count=len(vecs), model=model)
+            tc = TermCentroid(
+                term=term,
+                slice_key=slice_key,
+                vector=cent,
+                dim=int(cent.size),
+                doc_count=len(vecs),
+                model=model,
+            )
             db.upsert_centroid(centroid=tc, conn=conn)
 
 
@@ -358,7 +430,13 @@ def serve(ctx: click.Context, port: int, host: str, reload: bool) -> None:
     os.environ["DRIFTLENS_DB_PATH"] = str(Path(settings.db_path).resolve())
     _setup_logging(settings.log_level)
     click.echo(f"Starting DriftLens API on http://{host}:{port} (db={settings.db_path})")
-    uvicorn.run("driftlens.api.app:app", host=host, port=port, reload=reload, log_level=settings.log_level.lower())
+    uvicorn.run(
+        "driftlens.api.app:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level=settings.log_level.lower(),
+    )
 
 
 # Alias for pyproject entry point ``driftlens = "driftlens.cli:app"``

@@ -15,7 +15,8 @@ Provides :class:`Embedder`, a thin, typed wrapper around
 from __future__ import annotations
 
 import logging
-from typing import Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -108,14 +109,19 @@ class Embedder:
             else:
                 self.device = device
 
-        self._model: object | None = None
-        logger.info("Embedder initialised: model=%s device=%s batch_size=%d", self.model_name, self.device, self.batch_size)
+        self._model: Any = None
+        logger.info(
+            "Embedder initialised: model=%s device=%s batch_size=%d",
+            self.model_name,
+            self.device,
+            self.batch_size,
+        )
 
     # ------------------------------------------------------------------
     # Lazy model loading
     # ------------------------------------------------------------------
 
-    def _load_model(self) -> object:
+    def _load_model(self) -> Any:
         """Lazily load the SentenceTransformer model.
 
         Returns:
@@ -130,7 +136,8 @@ class Embedder:
             from sentence_transformers import SentenceTransformer  # type: ignore[import-not-found]
         except ImportError as exc:
             raise ImportError(
-                "sentence-transformers is required for Embedder. Install with: pip install sentence-transformers"
+                "sentence-transformers is required for Embedder. "
+                "Install with: pip install sentence-transformers"
             ) from exc
         # SentenceTransformer handles device internally; pass device explicitly.
         self._model = SentenceTransformer(self.model_name, device=self.device)
@@ -177,8 +184,7 @@ class Embedder:
         all_embs: list[np.ndarray] = []
         for i in range(0, len(texts), bs):
             chunk = texts[i : i + bs]
-            # type: ignore[attr-defined] — SentenceTransformer has encode
-            embs = model.encode(  # type: ignore[union-attr]
+            embs = model.encode(
                 chunk,
                 batch_size=bs,
                 normalize_embeddings=do_normalize,
@@ -233,7 +239,7 @@ class Embedder:
             1-D ``float32`` vector.
         """
         arr = self.encode([text])
-        return arr[0]
+        return np.asarray(arr[0], dtype=np.float32)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -255,7 +261,7 @@ class Embedder:
         # Try model attribute if already loaded.
         if self._model is not None:
             try:
-                return int(self._model.get_sentence_embedding_dimension())  # type: ignore[union-attr]
+                return int(self._model.get_sentence_embedding_dimension())
             except Exception:
                 pass
         # Fallback for well-known model.
@@ -272,7 +278,7 @@ class Embedder:
         """
         if self._model is not None:
             try:
-                return int(self._model.get_sentence_embedding_dimension())  # type: ignore[union-attr]
+                return int(self._model.get_sentence_embedding_dimension())
             except Exception:
                 pass
         return self._infer_dim()

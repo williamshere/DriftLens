@@ -15,7 +15,8 @@ not available).  Ranking surfaces the most displaced terms / communities.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Sequence
+from collections.abc import Sequence
+from typing import Any, cast
 
 import numpy as np
 from scipy.spatial.distance import cosine as scipy_cosine
@@ -144,7 +145,7 @@ def compute_centroids(
     if len(groups) != arr.shape[0]:
         raise ValueError(f"groups length {len(groups)} != n {arr.shape[0]}")
     buckets: dict[str, list[np.ndarray]] = defaultdict(list)
-    for vec, g in zip(arr, groups):
+    for vec, g in zip(arr, groups, strict=False):
         buckets[str(g)].append(vec)
     result: dict[str, np.ndarray] = {}
     for key, vecs in buckets.items():
@@ -181,7 +182,7 @@ def compute_term_centroids(
         raise ValueError(f"slices length {len(slices)} != n {n}")
     effective_slices: Sequence[str] = slices if slices is not None else ["__all__"] * n
     buckets: dict[tuple[str, str], list[np.ndarray]] = defaultdict(list)
-    for vec, t, s in zip(arr, terms, effective_slices):
+    for vec, t, s in zip(arr, terms, effective_slices, strict=False):
         buckets[(str(t), str(s))].append(vec)
     return {k: compute_centroid(np.vstack(v)) for k, v in buckets.items()}
 
@@ -232,7 +233,7 @@ def _compute_drift_series_dict(
     """Internal dict-returning drift series (legacy)."""
     keys = list(ordered_keys) if ordered_keys is not None else sorted(centroids.keys())
     result: dict[tuple[str, str], float] = {}
-    for a, b in zip(keys, keys[1:]):
+    for a, b in zip(keys, keys[1:], strict=False):
         if a not in centroids or b not in centroids:
             continue
         result[(a, b)] = cosine_distance(centroids[a], centroids[b])
@@ -265,7 +266,7 @@ def compute_drift_series(
     *,
     ordered_slices: Sequence[str] | None = None,
     metric: str = "cosine",
-) -> list[dict[str, object]]:
+) -> list[dict[str, Any]]:
     """Compute drift between consecutive centroids in order.
 
     Returns a list of ``{from_slice, to_slice, drift, similarity}`` dicts,
@@ -287,8 +288,8 @@ def compute_drift_series(
             raise KeyError(k)
     if len(keys) < 2:
         return []
-    series: list[dict[str, object]] = []
-    for a, b in zip(keys, keys[1:]):
+    series: list[dict[str, Any]] = []
+    for a, b in zip(keys, keys[1:], strict=False):
         va = centroids[a]
         vb = centroids[b]
         if metric == "cosine":
@@ -306,14 +307,14 @@ def compute_drift_series(
     return series
 
 
-def drift_magnitude(series: list[dict[str, object]]) -> float:
+def drift_magnitude(series: list[dict[str, Any]]) -> float:
     """Mean drift across a series (0.0 for empty)."""
     if not series:
         return 0.0
     return float(sum(float(s["drift"]) for s in series) / len(series))
 
 
-def is_drifting(series: list[dict[str, object]], threshold: float = 0.15) -> bool:
+def is_drifting(series: list[dict[str, Any]], threshold: float = 0.15) -> bool:
     """Return ``True`` if any step exceeds *threshold*."""
     return any(float(s["drift"]) > threshold for s in series)
 
@@ -325,7 +326,9 @@ def centroid(vectors: Sequence[np.ndarray] | np.ndarray) -> np.ndarray:
         raise ValueError("Cannot compute centroid of empty array")
     if isinstance(vectors, list) and len(vectors) == 0:
         raise ValueError("Cannot compute centroid of empty sequence")
-    arr = np.asarray(vectors) if isinstance(vectors, list) else vectors
+    arr = cast(
+        np.ndarray, np.asarray(vectors) if isinstance(vectors, list) else vectors
+    )
     if isinstance(arr, np.ndarray) and arr.size == 0:
         raise ValueError("Cannot compute centroid of empty array")
     # Delegate to compute_centroid; it handles 2-D stacking

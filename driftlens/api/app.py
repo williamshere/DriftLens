@@ -9,15 +9,14 @@ Endpoints
 
 from __future__ import annotations
 
-import os
-
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from driftlens.config import Settings
 
@@ -93,8 +92,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with db.session() as conn:
                 docs = db.list_documents(conn=conn)
                 centroids = db.list_centroids(conn=conn)
-                terms = sorted(list(set(c.term for c in centroids)))
-                slices = sorted(list(set(d.slice_key for d in docs if d.slice_key)))
+                terms = sorted({c.term for c in centroids})
+                slices = sorted({d.slice_key for d in docs if d.slice_key})
                 return {
                     "document_count": len(docs),
                     "embedding_count": db.count_embeddings(conn=conn),
@@ -133,14 +132,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="metric must be 'cosine' or 'euclidean'")
 
         from driftlens.analytics.drift import compute_drift_series
-        from driftlens.db.session import deserialize_vector
 
         db = _get_db()
         try:
             with db.session() as conn:
                 centroids_raw = db.list_centroids(conn=conn, term=term)
                 if not centroids_raw:
-                    raise HTTPException(status_code=404, detail=f"No centroids found for term '{term}'")
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"No centroids found for term '{term}'",
+                    )
                 # Build slice -> vector map
                 centroids: dict[str, Any] = {}
                 for c in centroids_raw:
@@ -173,7 +174,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/network", tags=["network"])
     def get_network(
-        slice: str | None = Query(None, alias="slice", description="Slice key to build graph for (None = all)"),
+        slice: str | None = Query(
+            None,
+            alias="slice",
+            description="Slice key to build graph for (None = all)",
+        ),
         min_edge_weight: int = Query(1, ge=1, description="Minimum co-occurrence weight"),
         min_term_freq: int = Query(1, ge=1, description="Minimum term frequency"),
     ) -> dict[str, Any]:
@@ -182,7 +187,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         Query param ``slice`` selects a single time slice.  When omitted the
         graph is built from all documents.
         """
-        from driftlens.analytics.network import build_cooccurrence_graph, export_for_d3, graph_metrics_summary
+        from driftlens.analytics.network import (
+            build_cooccurrence_graph,
+            export_for_d3,
+            graph_metrics_summary,
+        )
 
         db = _get_db()
         try:

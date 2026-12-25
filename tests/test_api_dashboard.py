@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+
 from driftlens.api.app import create_app
 
 
@@ -26,7 +27,9 @@ def test_api_network_and_drift_endpoints():
     import os
     import tempfile
     from pathlib import Path
+
     import numpy as np
+
     from driftlens.db.session import Database, TermCentroid
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -40,8 +43,16 @@ def test_api_network_and_drift_endpoints():
         db.insert_document(doc_id="doc2", text="climate and governance resilience", slice_key="s2")
         v1 = np.array([1.0, 0.0], dtype=np.float32)
         v2 = np.array([0.0, 1.0], dtype=np.float32)
-        db.upsert_centroid(centroid=TermCentroid(term="climate", slice_key="s1", vector=v1, dim=2, doc_count=1, model="test"))
-        db.upsert_centroid(centroid=TermCentroid(term="climate", slice_key="s2", vector=v2, dim=2, doc_count=1, model="test"))
+        db.upsert_centroid(
+            centroid=TermCentroid(
+                term="climate", slice_key="s1", vector=v1, dim=2, doc_count=1, model="test"
+            )
+        )
+        db.upsert_centroid(
+            centroid=TermCentroid(
+                term="climate", slice_key="s2", vector=v2, dim=2, doc_count=1, model="test"
+            )
+        )
         db.close()
 
         os.environ["DRIFTLENS_DB_PATH"] = str(db_file)
