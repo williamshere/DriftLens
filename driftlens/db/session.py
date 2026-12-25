@@ -12,10 +12,11 @@ import logging
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Generator, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -288,20 +289,17 @@ class Database:
         """Close the shared connection if open."""
         with self._lock:
             if self._conn is not None:
-                try:
+                with suppress(Exception):
                     self._conn.close()
-                except Exception:
-                    pass
                 self._conn = None
                 logger.debug("Closed SQLite connection at %s", self.db_path)
 
     def init_db(self) -> None:
         """Create tables / indexes from :file:`schema.sql` (idempotent)."""
         schema = _SCHEMA_PATH.read_text(encoding="utf-8")
-        with self._lock:
-            with self.connect() as conn:
-                conn.executescript(schema)
-                conn.commit()
+        with self._lock, self.connect() as conn:
+            conn.executescript(schema)
+            conn.commit()
         logger.info("Database schema initialised at %s", self.db_path)
 
     # Alias for compatibility with earlier spec
@@ -332,10 +330,8 @@ class Database:
                 yield conn
                 conn.commit()
             except Exception:
-                try:
+                with suppress(Exception):
                     conn.rollback()
-                except Exception:
-                    pass
                 raise
 
     # ==================================================================
@@ -391,9 +387,8 @@ class Database:
             with self._lock:
                 _exec(conn)
         else:
-            with self._lock:
-                with self.connect() as c:
-                    _exec(c)
+            with self._lock, self.connect() as c:
+                _exec(c)
         logger.debug("Upserted document id=%s slice=%s", doc_id, slice_key)
         return doc_id
 
@@ -427,7 +422,7 @@ class Database:
                     meta_json = json.dumps(doc.meta) if doc.meta is not None else None
                 else:
                     doc_id = doc.get("id") or str(uuid.uuid4())
-                    text: str = doc["text"]
+                    text = str(doc["text"])
                     title = doc.get("title")
                     slice_key = doc.get("slice_key")
                     meta = doc.get("meta", doc.get("meta_json"))
@@ -490,9 +485,8 @@ class Database:
         Returns:
             List of row objects.
         """
-        # Keep raw Row return for backwards compatibility
-        docs = self.list_documents(conn=conn, slice_key=slice_key, limit=limit, offset=offset)
-        # But fetch_documents historically returned sqlite3.Row; we emulate via re-query
+        # Re-query directly so callers get sqlite3.Row objects
+        # (fetch_documents historically returned rows, not Document objects).
         # For compatibility we return Document-like rows? Instead return list of Documents as dicts.
         # To preserve Row interface, re-fetch as rows:
         if conn is not None:
@@ -586,9 +580,8 @@ class Database:
                 result = _exec(conn)
                 # if inside session transaction, commit is deferred
                 return result
-        with self._lock:
-            with self.connect() as c:
-                return _exec(c)
+        with self._lock, self.connect() as c:
+            return _exec(c)
 
     def iter_documents_batched(
         self,
@@ -644,7 +637,8 @@ class Database:
         def _exec(c: sqlite3.Connection) -> None:
             with _write_transaction(c):
                 c.execute(
-                    "INSERT OR REPLACE INTO embeddings (doc_id, vector, dim, model) VALUES (?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO embeddings "
+                    "(doc_id, vector, dim, model) VALUES (?, ?, ?, ?)",
                     (doc_id, blob, dim, model),
                 )
                 c.execute("DELETE FROM term_centroids")
@@ -653,9 +647,8 @@ class Database:
             with self._lock:
                 _exec(conn)
         else:
-            with self._lock:
-                with self.connect() as c:
-                    _exec(c)
+            with self._lock, self.connect() as c:
+                _exec(c)
         logger.debug("Upserted embedding doc_id=%s model=%s dim=%d", doc_id, model, dim)
 
     # Alias for richer API naming
@@ -743,9 +736,8 @@ class Database:
         if conn is not None:
             with self._lock:
                 return _exec(conn)
-        with self._lock:
-            with self.connect() as c:
-                return _exec(c)
+        with self._lock, self.connect() as c:
+            return _exec(c)
 
     def count_embeddings(
         self,
@@ -819,9 +811,8 @@ class Database:
             with self._lock:
                 _exec(conn)
         else:
-            with self._lock:
-                with self.connect() as c:
-                    _exec(c)
+            with self._lock, self.connect() as c:
+                _exec(c)
         logger.debug("Upserted centroid term=%s slice=%s count=%d", term, slice_key, doc_count)
 
     def fetch_centroid(
@@ -884,8 +875,11 @@ class Database:
         if slice_key is not None:
             conditions.append("slice_key = ?")
             params.append(slice_key)
+        # `conditions` holds only fixed allowlisted fragments ("term = ?" /
+        # "slice_key = ?"); values travel as bound parameters, so no caller
+        # input is interpolated into the SQL text.
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        sql = f"SELECT * FROM term_centroids {where} ORDER BY term, slice_key"
+        sql = f"SELECT * FROM term_centroids {where} ORDER BY term, slice_key"  # nosec B608
 
         def _query(c: sqlite3.Connection) -> list[TermCentroid]:
             rows = c.execute(sql, params).fetchall()
@@ -916,9 +910,8 @@ class Database:
         if conn is not None:
             with self._lock:
                 return _exec(conn)
-        with self._lock:
-            with self.connect() as c:
-                return _exec(c)
+        with self._lock, self.connect() as c:
+            return _exec(c)
 
     def clear_centroids(self, *, conn: sqlite3.Connection | None = None) -> int:
         """Delete all cached term centroids."""
@@ -931,9 +924,8 @@ class Database:
         if conn is not None:
             with self._lock:
                 return _exec(conn)
-        with self._lock:
-            with self.connect() as c:
-                return _exec(c)
+        with self._lock, self.connect() as c:
+            return _exec(c)
 
     def count_centroids(
         self,

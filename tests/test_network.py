@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
 import networkx as nx
+import pytest
 
 from driftlens.analytics.network import (
     build_cooccurrence_graph,

@@ -19,7 +19,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -93,9 +93,9 @@ class RawDocument(BaseModel):
         if v is None or v == "":
             return None
         if isinstance(v, datetime):
-            return v if v.tzinfo is not None else v.replace(tzinfo=timezone.utc)
+            return v if v.tzinfo is not None else v.replace(tzinfo=UTC)
         if isinstance(v, (int, float)):
-            return datetime.fromtimestamp(float(v), tz=timezone.utc)
+            return datetime.fromtimestamp(float(v), tz=UTC)
         if isinstance(v, str):
             v = v.strip()
             if not v:
@@ -105,14 +105,14 @@ class RawDocument(BaseModel):
                 # Handle trailing Z.
                 iso = v.replace("Z", "+00:00") if v.endswith("Z") else v
                 dt = datetime.fromisoformat(iso)
-                return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+                return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
             except ValueError:
                 pass
             # Try common formats.
             for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%d-%m-%Y", "%Y-%m-%d %H:%M:%S"):
                 try:
                     dt = datetime.strptime(v, fmt)
-                    return dt.replace(tzinfo=timezone.utc)
+                    return dt.replace(tzinfo=UTC)
                 except ValueError:
                     continue
             raise ValueError(f"Cannot parse timestamp: {v!r}")
@@ -202,7 +202,7 @@ def get_time_slice(timestamp: datetime, granularity: SliceGranularity = "month")
         ValueError: For unknown granularity.
     """
     if timestamp.tzinfo is None:
-        timestamp = timestamp.replace(tzinfo=timezone.utc)
+        timestamp = timestamp.replace(tzinfo=UTC)
     if granularity == "month":
         return timestamp.strftime("%Y-%m")
     if granularity == "week":
@@ -230,7 +230,10 @@ def slice_documents(
     """
     groups: dict[str, list[ValidatedDocument]] = {}
     for doc in docs:
-        key = get_time_slice(doc.timestamp, granularity) if doc.timestamp is not None else "__unknown__"
+        if doc.timestamp is not None:
+            key = get_time_slice(doc.timestamp, granularity)
+        else:
+            key = "__unknown__"
         groups.setdefault(key, []).append(doc)
     return groups
 
@@ -240,7 +243,9 @@ def slice_documents(
 # ---------------------------------------------------------------------------
 
 
-def _raw_to_validated(raw: RawDocument, granularity: SliceGranularity = "month") -> ValidatedDocument:
+def _raw_to_validated(
+    raw: RawDocument, granularity: SliceGranularity = "month"
+) -> ValidatedDocument:
     """Convert a RawDocument to ValidatedDocument, computing slice_key.
 
     Args:
@@ -250,7 +255,8 @@ def _raw_to_validated(raw: RawDocument, granularity: SliceGranularity = "month")
     Returns:
         ValidatedDocument with computed ``slice_key`` and ``meta``.
     """
-    # Compute slice_key: prefer raw.slice_key, else derive from timestamp, else community, else unknown.
+    # Compute slice_key: prefer raw.slice_key, else derive from timestamp,
+    # else community, else unknown.
     slice_key: str | None = raw.slice_key
     if slice_key is None and raw.timestamp is not None:
         slice_key = get_time_slice(raw.timestamp, granularity)
@@ -260,7 +266,10 @@ def _raw_to_validated(raw: RawDocument, granularity: SliceGranularity = "month")
         slice_key = "__unknown__"
 
     # Collect extra fields into meta.
-    known_fields = {"text", "timestamp", "author", "community", "title", "id", "doc_id", "slice_key"}
+    known_fields = {
+        "text", "timestamp", "author", "community",
+        "title", "id", "doc_id", "slice_key",
+    }
     extra: dict[str, Any] = {}
     # model_extra holds unknown fields when extra="allow".
     if hasattr(raw, "model_extra") and raw.model_extra:
@@ -377,7 +386,14 @@ def load_csv(
                     continue
                 raise ValidationError.from_exception_data(
                     title="ValidatedDocument",
-                    line_errors=[{"type": "value_error", "loc": ("text",), "msg": "empty", "input": raw_text}],
+                    line_errors=[
+                        {
+                            "type": "value_error",
+                            "loc": ("text",),
+                            "input": raw_text,
+                            "ctx": {"error": ValueError("empty")},
+                        }
+                    ],
                 )
 
             # Build raw object dict.
@@ -397,8 +413,12 @@ def load_csv(
                 if col in row and row[col] not in (None, ""):
                     obj[col] = row[col]
             # Collect any extra columns.
+            known_columns = {
+                text_column, timestamp_column, author_column,
+                community_column, "id", "title", "slice_key",
+            }
             for k, v in row.items():
-                if k not in {text_column, timestamp_column, author_column, community_column, "id", "title", "slice_key"} and v not in (None, ""):
+                if k not in known_columns and v not in (None, ""):
                     obj[k] = v
 
             try:

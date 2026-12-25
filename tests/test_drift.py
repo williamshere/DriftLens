@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
 
 from driftlens.analytics.drift import (
     centroid,
+    compute_drift_series,
     cosine_distance,
     cosine_similarity,
-    compute_drift_series,
     drift_magnitude,
     drift_score_between,
     euclidean_distance,
