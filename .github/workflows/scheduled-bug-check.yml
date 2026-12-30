@@ -24,7 +24,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 20
+          fetch-depth: 50
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -153,9 +153,15 @@ jobs:
           try:
               with urllib.request.urlopen(req, timeout=60) as resp:
                   data = json.loads(resp.read().decode("utf-8"))
-              text = data["candidates"][0]["content"]["parts"][0]["text"]
-              append(f"\n### AI Diff Review (Gemini `{model}`)\n{text}")
-          except (urllib.error.URLError, KeyError, IndexError, json.JSONDecodeError) as exc:
+              candidates = data.get("candidates") or []
+              parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+              text = parts[0].get("text") if parts else None
+              if not text:
+                  reason = candidates[0].get("finishReason", "empty response") if candidates else "no candidates"
+                  append(f"\n### AI Diff Review (Gemini `{model}`)\nNo review text returned ({reason}).")
+              else:
+                  append(f"\n### AI Diff Review (Gemini `{model}`)\n{text}")
+          except (urllib.error.URLError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
               append(f"\n### AI Diff Review (Gemini)\nAI review could not complete: `{exc}`")
           PY
 
