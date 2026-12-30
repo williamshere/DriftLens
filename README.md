@@ -179,4 +179,4 @@ tests/
 
 ## License
 
-MIT
+Copyright (c) 2026 Erik Williams. All rights reserved. Proprietary — see [LICENSE](LICENSE) for details.

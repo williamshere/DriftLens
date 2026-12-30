@@ -1,6 +1,6 @@
 # Copyright
 
-Copyright (c) 2026 Erik Antonio Williams
-All rights reserved.
+Copyright (c) 2026 Erik Williams. All Rights Reserved.
 
-Licensed under the MIT License.
+This software and associated documentation files are the proprietary property
+of Erik Williams. See the [LICENSE](LICENSE) file for the full license text.

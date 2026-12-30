@@ -8,13 +8,12 @@ version = "0.1.0"
 description = "DriftLens — semantic drift detection across document corpora"
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
 authors = [{ name = "DriftLens Contributors" }]
 keywords = ["nlp", "semantic-drift", "embeddings", "diachronic"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
 ]
